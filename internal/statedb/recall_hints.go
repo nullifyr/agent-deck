@@ -385,6 +385,11 @@ func (s *StateDB) UpsertSessionLink(sessionID, harness, nativeID, host string, a
 	})
 }
 
+// sessionLinkRefreshSecs is how stale last_seen may get before re-confirming
+// an otherwise unchanged link rewrites it (#3414). Without the bound every
+// confirmation was a write, and every write an fsynced WAL commit.
+const sessionLinkRefreshSecs = 60
+
 func upsertSessionLink(e execer, sessionID, harness, nativeID, host string, authoritative bool, seen time.Time) error {
 	if sessionID == "" || harness == "" || nativeID == "" {
 		return fmt.Errorf("statedb: session link needs session, harness and native id")
@@ -407,8 +412,11 @@ func upsertSessionLink(e execer, sessionID, harness, nativeID, host string, auth
 		ON CONFLICT(session_id, harness, native_id) DO UPDATE SET
 		  last_seen = excluded.last_seen,
 		  authoritative = excluded.authoritative,
-		  host = CASE WHEN excluded.host = '' THEN session_links.host ELSE excluded.host END`,
-		sessionID, harness, nativeID, host, auth, at, at)
+		  host = CASE WHEN excluded.host = '' THEN session_links.host ELSE excluded.host END
+		WHERE session_links.authoritative <> excluded.authoritative
+		   OR (excluded.host <> '' AND session_links.host <> excluded.host)
+		   OR excluded.last_seen - session_links.last_seen >= ?`,
+		sessionID, harness, nativeID, host, auth, at, at, sessionLinkRefreshSecs)
 	return err
 }
 

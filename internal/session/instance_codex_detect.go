@@ -1017,10 +1017,7 @@ func (i *Instance) updateCodexSessionForPass(excludeIDs map[string]bool, forcePr
 	if i.tmuxSession != nil {
 		if sessionID, err := i.tmuxSession.GetEnvironment("CODEX_SESSION_ID"); err == nil && sessionID != "" {
 			envSessionID = sessionID
-			if i.CodexSessionID != sessionID {
-				i.CodexSessionID = sessionID
-			}
-			i.CodexDetectedAt = time.Now()
+			i.noteCodexSessionDetected(sessionID, time.Now())
 			i.recordCodexOwnership(i.CodexSessionID)
 		}
 	}
@@ -1039,8 +1036,7 @@ func (i *Instance) updateCodexSessionForPass(excludeIDs map[string]bool, forcePr
 					slog.String("new_id", sessionID),
 				)
 			}
-			i.CodexSessionID = sessionID
-			i.CodexDetectedAt = time.Now()
+			i.noteCodexSessionDetected(sessionID, time.Now())
 			i.recordCodexOwnership(i.CodexSessionID)
 			if i.tmuxSession != nil && i.tmuxSession.Exists() && (changed || envSessionID == "") {
 				_ = i.tmuxSession.SetEnvironment("CODEX_SESSION_ID", i.CodexSessionID)
@@ -1073,8 +1069,7 @@ func (i *Instance) updateCodexSessionForPass(excludeIDs map[string]bool, forcePr
 	}
 	if threadID, live := i.liveCodexBootstrapEvidence(pass); live {
 		if threadID != "" {
-			i.CodexSessionID = threadID
-			i.CodexDetectedAt = time.Now()
+			i.noteCodexSessionDetected(threadID, time.Now())
 			i.recordCodexOwnership(threadID)
 			if i.tmuxSession != nil && i.tmuxSession.Exists() {
 				_ = i.tmuxSession.SetEnvironment("CODEX_SESSION_ID", threadID)
@@ -1183,8 +1178,7 @@ func (i *Instance) publishCodexBootstrapSession(sessionID, envSessionID string) 
 			slog.String("new_id", sessionID),
 		)
 	}
-	i.CodexSessionID = sessionID
-	i.CodexDetectedAt = time.Now()
+	i.noteCodexSessionDetected(sessionID, time.Now())
 	i.recordCodexOwnership(i.CodexSessionID)
 
 	// Sync back to tmux environment for future restarts
@@ -1192,4 +1186,21 @@ func (i *Instance) publishCodexBootstrapSession(sessionID, envSessionID string) 
 	if i.tmuxSession != nil && i.tmuxSession.Exists() && (changed || envSessionID == "") {
 		_ = i.tmuxSession.SetEnvironment("CODEX_SESSION_ID", i.CodexSessionID)
 	}
+}
+
+// codexDetectedAtRefresh is how often re-confirming the same Codex session id
+// moves CodexDetectedAt (#3414).
+const codexDetectedAtRefresh = time.Minute
+
+// noteCodexSessionDetected binds id and stamps CodexDetectedAt. A new id is
+// stamped at once; re-confirming the bound id refreshes the stamp at most once
+// per codexDetectedAtRefresh. The stamp is persisted in tool_data, so moving it
+// on every status pass made every pass a SQLite write that recorded nothing
+// new (#3414).
+func (i *Instance) noteCodexSessionDetected(id string, now time.Time) {
+	if id != i.CodexSessionID || i.CodexDetectedAt.IsZero() ||
+		now.Sub(i.CodexDetectedAt) >= codexDetectedAtRefresh {
+		i.CodexDetectedAt = now
+	}
+	i.CodexSessionID = id
 }

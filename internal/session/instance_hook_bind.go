@@ -349,6 +349,22 @@ func (i *Instance) UpdateHookStatus(status *HookStatus) {
 		if sessionID == i.CodexSessionID {
 			return
 		}
+		// #3414: the daemon, TUI and CLI re-apply the last stored hook
+		// record on every status pass. After a live probe has moved the
+		// binding to a newer thread, that old record would rebind it straight
+		// back, the next probe would move it again, and each flip rewrote
+		// tool_data and session_links (several fsynced SQLite commits a
+		// second per Codex session). A hook event no newer than the current
+		// binding is not evidence of a thread switch, so it cannot rebind.
+		// Its status still applies: it is this pane's latest hook.
+		if codexHookPredatesBinding(status.UpdatedAt, i.CodexSessionID, i.CodexDetectedAt) {
+			sessionLog.Debug("codex_session_rebind_skipped_stale_hook",
+				slog.String("old_id", i.CodexSessionID),
+				slog.String("candidate", sessionID),
+				slog.String("event", status.Event),
+			)
+			return
+		}
 		// Quality gate (incident 2026-07-15): codex subagent threads fire
 		// the same agent-turn-complete notify as the main thread, and a
 		// completing subagent's payload id would otherwise usurp the
@@ -1141,4 +1157,16 @@ func (i *Instance) applyHookSessionIDLocked() {
 			i.GeminiDetectedAt = time.Now()
 		}
 	}
+}
+
+// codexHookPredatesBinding reports whether a hook event carrying a different
+// Codex thread id is older than the binding it would replace (#3414): an
+// event at or before the moment the current id was detected cannot be the
+// newer thread. With no current binding or no detection time there is
+// nothing to protect, so the hook may bind.
+func codexHookPredatesBinding(hookAt time.Time, boundID string, boundAt time.Time) bool {
+	if boundID == "" || boundAt.IsZero() || hookAt.IsZero() {
+		return false
+	}
+	return !hookAt.After(boundAt)
 }
